@@ -8,7 +8,7 @@ results in an interactive dashboard with written business recommendations. Amoun
 It also has an **AI analyst** that answers questions in plain English (or Hindi / Hinglish) by writing and
 running SQL, and a **machine learning model** that flags orders likely to be cancelled.
 
-**Stack:** SQL (DuckDB) · Python · pandas · Plotly · Streamlit · scikit-learn · Gemini / OpenAI API · pytest · GitHub Actions
+**Stack:** SQL (DuckDB) · Python · pandas · Plotly · Streamlit (dark theme) · scikit-learn · Gemini / OpenAI API · pytest · GitHub Actions
 
 ![Dashboard overview](docs/overview.png)
 
@@ -31,10 +31,10 @@ The full write-up is in [`reports/insights.md`](reports/insights.md). It is gene
 
 | Tab | What it shows |
 |---|---|
-| **Overview** | KPI cards with period-over-period change, daily revenue with a 7-day moving average, revenue per day by month, weekday pattern, order status breakdown |
+| **Overview** | KPI cards with period-over-period change, daily revenue with a 7-day moving average and **unusual days flagged automatically**, revenue per day by month, weekday pattern, order status breakdown |
 | **States & cities** | Revenue share by region, bubble map of India, top states and cities, full state table |
 | **Products & sizes** | Revenue by category, units by size, cancellation rate by size, category × size heatmap, SKU Pareto curve, top SKUs |
-| **Fulfilment & cancellations** | Amazon-fulfilled (FBA) vs merchant-shipped (Easy Ship): orders, cancellations, returns, trend |
+| **Fulfilment & cancellations** | Amazon-fulfilled (FBA) vs merchant-shipped (Easy Ship): orders, cancellations, returns, trend, and a **what-if simulator** for moving merchant orders to FBA |
 | **Promotions & B2B** | Order value with vs without promotions; business vs consumer orders |
 | **Insights** | The findings above, recalculated live for the current filters |
 | **AI Analyst** | Ask questions in plain English / Hindi / Hinglish; get SQL, a chart and a checked answer |
@@ -43,9 +43,23 @@ The full write-up is in [`reports/insights.md`](reports/insights.md). It is gene
 
 Filters for date range, state, category and fulfilment method apply to every tab.
 
-| Products & sizes | Fulfilment & cancellations |
+| States & cities | Products & sizes |
 |---|---|
-| ![Products](docs/products_sizes.png) | ![Fulfilment](docs/fulfilment.png) |
+| ![States](docs/states.png) | ![Products](docs/products_sizes.png) |
+| **Fulfilment what-if** | **SQL explorer** |
+| ![Fulfilment](docs/fulfilment.png) | ![SQL explorer](docs/sql_explorer.png) |
+
+## More analysis built in
+
+**Unusual-day detection.** Each day's revenue is compared with the median of the previous 7 days, using a
+robust z-score (median absolute deviation, so one big day doesn't hide the next). It flags a spike on
+**2–4 May 2022**, 23–33% above normal. Eid al-Fitr and Akshaya Tritiya both fell on 3 May 2022, a likely
+reason for buying ethnic wear. It also flags **29 June**, the last day in the data, which is only partly recorded.
+
+**What-if simulator.** Merchant-shipped orders are cancelled more often (17.5% vs 12.9%). Sliders set how many
+merchant orders move to Amazon fulfilment and how much of that gap you believe would close. With the cautious
+defaults (half the orders, half the gap) about **424 cancellations** and **₹3.1 lakh** of revenue are saved over
+the 3 months (≈ ₹12 lakh a year), before FBA fees.
 
 ## 🤖 AI Analyst: ask the data in plain English
 
@@ -107,10 +121,13 @@ analytics/insights.py Turns query results into findings + recommendations (₹ l
 analytics/llm.py      Gemini / OpenAI client (OpenAI-compatible API), key from .env or the sidebar
 analytics/ai_analyst.py  Question → SQL → safe run → self-repair → answer → number check
 analytics/ml.py       Cancellation model: leak-free features, time split, baseline vs boosting, lift
+analytics/anomaly.py  Unusual-day detection (robust z-score vs trailing 7-day median)
+analytics/whatif.py   FBA what-if simulator
 app.py                Streamlit + Plotly dashboard
 scripts/generate_report.py   Writes reports/insights.md
-tests/                51 tests: data cleaning and reconciliation, SQL safety (file / network access
-                      blocked), AI analyst with a scripted fake model, ML leakage and time split
+tests/                57 tests: data cleaning and reconciliation, SQL safety (file / network access
+                      blocked), AI analyst with a scripted fake model, ML leakage and time split,
+                      what-if arithmetic, anomaly detection
 ```
 
 **Data cleaning in SQL**

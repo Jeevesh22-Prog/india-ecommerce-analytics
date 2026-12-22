@@ -11,25 +11,56 @@ import streamlit as st
 from analytics import ai_analyst, insights, llm as llm_mod
 from analytics.db import QUERIES, SIZE_ORDER, Analytics, Filters
 from analytics.insights import inr
+from analytics.anomaly import flag_anomalies
 from analytics.ml import CATEGORICAL, LABELS, CancellationModel
+from analytics.whatif import simulate
 
 st.set_page_config(page_title="Amazon India Sales Analytics", page_icon="📊", layout="wide")
 
+st.markdown("""
+<style>
+  .block-container { padding-top: 2.2rem; max-width: 1500px; }
+  /* KPI tiles */
+  [data-testid="stMetric"] {
+    background: #1a1d24; border: 1px solid #2a2e37; border-radius: 12px; padding: 14px 16px 10px;
+  }
+  [data-testid="stMetricLabel"] p { color: #9c9c9c; font-size: 0.82rem; letter-spacing: .02em; }
+  [data-testid="stMetricValue"] { font-size: 1.65rem; font-weight: 650; }
+  /* Tabs */
+  .stTabs [data-baseweb="tab-list"] { gap: 4px; border-bottom: 1px solid #2a2e37; flex-wrap: wrap; }
+  .stTabs [data-baseweb="tab"] { padding: 8px 12px; border-radius: 8px 8px 0 0; }
+  .stTabs [aria-selected="true"] { background: #1a1d24; }
+  /* Header */
+  .hero { padding: 18px 22px; border-radius: 14px; margin-bottom: 14px;
+          background: linear-gradient(120deg, #142338 0%, #1a1d24 55%, #24192a 100%); border: 1px solid #2a2e37; }
+  .hero h1 { font-size: 1.9rem; margin: 0 0 4px 0; padding: 0; color: #efefef; }
+  .hero p { color: #b8bcc6; margin: 0 0 10px 0; font-size: 0.95rem; }
+  .pill { display: inline-block; padding: 3px 10px; margin: 0 6px 4px 0; border-radius: 999px; font-size: 0.78rem;
+          background: #0f1a2b; border: 1px solid #23476f; color: #9dc8f7; }
+  [data-testid="stSidebar"] { border-right: 1px solid #2a2e37; }
+  [data-testid="stSidebar"] h2 { font-size: 1.1rem; }
+</style>
+""", unsafe_allow_html=True)
+
 # ----------------------------- Chart style -------------------------------- #
-# Validated categorical palette (colour-blind safe in this order) + one-hue blue ramp.
-BLUE, ORANGE, AQUA = "#257de0", "#f47230", "#00b894"
-SEQ_BLUE = ["#eef5fe", "#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]
-TEXT, MUTED, GRID = "#191919", "#666666", "#ececec"
+# Dark theme. Categorical palette stepped for a dark surface, colour-blind safe in this order
+# (validated on #111318); sequential ramp runs dark (near zero) -> light (high) so low values recede.
+SURFACE, CARD = "#111318", "#1a1d24"
+BLUE, ORANGE, AQUA = "#338ced", "#e76624", "#00a888"
+SEQ_BLUE = ["#16243a", "#0f4a96", "#1757ac", "#1b64be", "#2370cd", "#338ced", "#6aabf1", "#b6d5f8"]
+TEXT, MUTED, GRID, AXIS = "#efefef", "#9c9c9c", "#2a2e37", "#474747"
 
 pio.templates["clean"] = go.layout.Template(
     layout=dict(
         font=dict(family="Inter, Segoe UI, sans-serif", size=13, color=TEXT),
-        colorway=[BLUE, ORANGE, AQUA, "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"],
+        colorway=[BLUE, ORANGE, AQUA, "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"],
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
-        xaxis=dict(showgrid=False, linecolor="#d0d0d0", ticks="", title_font=dict(color=MUTED)),
-        yaxis=dict(gridcolor=GRID, zeroline=False, ticks="", title_font=dict(color=MUTED)),
-        hoverlabel=dict(bgcolor="white", font_color=TEXT, bordercolor="#d0d0d0"),
+        title=dict(font=dict(size=15, color=TEXT)),
+        xaxis=dict(showgrid=False, linecolor=AXIS, ticks="", tickfont=dict(color=MUTED), title_font=dict(color=MUTED)),
+        yaxis=dict(gridcolor=GRID, zeroline=False, ticks="", tickfont=dict(color=MUTED), title_font=dict(color=MUTED)),
+        hoverlabel=dict(bgcolor=CARD, font_color=TEXT, bordercolor=AXIS),
+        coloraxis=dict(colorbar=dict(tickfont=dict(color=MUTED), outlinewidth=0)),
         margin=dict(l=10, r=10, t=40, b=10),
         bargap=0.35,
         legend=dict(orientation="h", y=1.08, x=0, title_text=""),
@@ -113,7 +144,14 @@ a.apply(current)
 k = a.query("kpis").iloc[0]
 
 # -------------------------------- Header ---------------------------------- #
-st.title("📊 Amazon India Sales Analytics")
+st.markdown(
+    '<div class="hero"><h1>📊 Amazon India Sales Analytics</h1>'
+    "<p>129k real orders of an ethnic-wear seller on Amazon.in · cleaned and analysed with SQL, explained by AI, "
+    "with a model that flags orders likely to be cancelled.</p>"
+    '<span class="pill">SQL · DuckDB</span><span class="pill">Python · pandas</span><span class="pill">Streamlit · Plotly</span>'
+    '<span class="pill">🤖 LLM analyst (Gemini)</span><span class="pill">🎯 scikit-learn</span></div>',
+    unsafe_allow_html=True,
+)
 if a.is_sample:
     st.info("You're looking at a small **synthetic sample** (made-up orders), because the real Kaggle file isn't in "
             "`data/raw/`. Download it to see the real numbers: see *Data* in README.md.", icon="ℹ️")
@@ -154,12 +192,30 @@ tabs = st.tabs(["📈 Overview", "🤖 AI Analyst", "🗺️ States & cities", "
 with tabs[0]:
     daily = a.query("daily_trend")
     fig = go.Figure()
-    fig.add_bar(x=daily["order_date"], y=daily["revenue"], name="Daily revenue", marker_color="#cce3fd",
+    fig.add_bar(x=daily["order_date"], y=daily["revenue"], name="Daily revenue", marker_color="#1d3a5f",
                 hovertemplate="%{x|%d %b}<br>₹%{y:,.0f}<extra></extra>")
     fig.add_scatter(x=daily["order_date"], y=daily["revenue_7d_avg"], name="7-day average", line=dict(color=BLUE, width=2),
                     hovertemplate="%{x|%d %b}<br>7-day avg ₹%{y:,.0f}<extra></extra>")
-    fig.update_layout(title="Daily net revenue (₹) with 7-day moving average", bargap=0.15)
+    sens = st.session_state.get("anomaly_sens", 2.5)
+    flagged = flag_anomalies(daily, threshold=sens)
+    odd = flagged[flagged["is_anomaly"]]
+    if not odd.empty:
+        fig.add_scatter(x=odd["order_date"], y=odd["revenue"], mode="markers", name="Unusual day",
+                        marker=dict(color=ORANGE, size=11, symbol="diamond", line=dict(color=SURFACE, width=2)),
+                        customdata=odd[["expected", "robust_z"]],
+                        hovertemplate="%{x|%d %b}: ₹%{y:,.0f}<br>expected ≈ ₹%{customdata[0]:,.0f} "
+                                      "(z = %{customdata[1]:.1f})<extra>Unusual day</extra>")
+    fig.update_layout(title="Daily net revenue (₹) with 7-day moving average and unusual days", bargap=0.15)
     show(fig, 380)
+    a1, a2 = st.columns([3, 1])
+    if odd.empty:
+        a1.caption("No unusual days at this sensitivity.")
+    else:
+        a1.caption("◆ Unusual days (vs the median of the previous 7 days, robust z-score): " + " · ".join(
+            f"{r.order_date:%d %b} {'▲' if r.direction == 'spike' else '▼'} {inr(r.revenue)} vs ≈{inr(r.expected)}"
+            for r in odd.itertuples()))
+    a2.select_slider("Anomaly sensitivity", options=[2.0, 2.5, 3.0, 3.5], value=2.5, key="anomaly_sens",
+                     help="Robust z-score a day must exceed to be flagged. Lower = more days flagged.")
     left, right = st.columns(2)
     with left:
         monthly = a.query("monthly_summary")
@@ -278,11 +334,12 @@ with tabs[2]:
         fig = px.scatter_geo(geo, lat="lat", lon="lon", size="revenue", hover_name="state", size_max=48,
                              title="Net revenue by state (bubble size)", color_discrete_sequence=[BLUE],
                              custom_data=["revenue", "orders", "cancel_rate"])
-        fig.update_traces(marker_line_color="white", marker_line_width=2, marker_opacity=0.8,
+        fig.update_traces(marker_line_color=SURFACE, marker_line_width=2, marker_opacity=0.85,
                           hovertemplate="<b>%{hovertext}</b><br>%{customdata[1]:,} orders · ₹%{customdata[0]:,.0f}"
                                         "<br>%{customdata[2]:.1%} cancelled<extra></extra>")
         fig.update_geos(scope="asia", center=dict(lat=22.5, lon=82), projection_scale=4.2, showcountries=True,
-                        countrycolor="#d0d0d0", showland=True, landcolor="#f7f7f7", showframe=False, showocean=False)
+                        countrycolor=AXIS, showland=True, landcolor=CARD, showframe=False, showocean=False,
+                        bgcolor="rgba(0,0,0,0)", showlakes=False, coastlinecolor=AXIS)
         show(fig, 560)
     with right:
         top = geo.head(15)
@@ -368,6 +425,25 @@ with tabs[4]:
             m[2].metric("Returned", f"{row.return_rate:.1%}" if pd.notna(row.return_rate) else "n/a",
                         help="Return statuses are only reported for merchant-shipped orders.")
             st.caption(f"{row.order_share:.0%} of orders · avg order {inr(row.avg_order_value)} · {row.expedited_share:.0%} Expedited shipping")
+    if set(ful["fulfilment"]) >= {"Amazon", "Merchant"}:
+        with st.container(border=True):
+            st.markdown("#### 🧪 What if more merchant orders were fulfilled by Amazon?")
+            w1, w2 = st.columns(2)
+            share = w1.slider("Share of merchant orders moved to Amazon fulfilment", 0, 100, 50, 5, format="%d%%") / 100
+            gap = w2.slider("How much of the cancellation gap would close", 0, 100, 50, 10, format="%d%%",
+                            help="The gap is a correlation, not proof that FBA causes fewer cancellations, so a "
+                                 "cautious 50% is the default.") / 100
+            merchant_aov = a.run_sql("SELECT AVG(revenue) AS v FROM f_orders WHERE fulfilment = 'Merchant' AND revenue > 0")["v"].iloc[0]
+            w = simulate(ful, float(merchant_aov or 0), span, share, gap)
+            m = st.columns(4)
+            m[0].metric("Orders moved", f"{w.orders_moved:,.0f}")
+            m[1].metric("Cancellations avoided", f"{w.cancellations_avoided:,.0f}")
+            m[2].metric("Revenue saved (this period)", inr(w.revenue_saved), f"≈ {inr(w.revenue_saved_per_year)} per year",
+                        delta_color="off")
+            m[3].metric("Overall cancellation rate", f"{w.new_cancel_rate:.1%}",
+                        f"{(w.new_cancel_rate - w.old_cancel_rate) * 100:+.1f} pp", delta_color="inverse")
+            st.caption(f"Saved orders are valued at the merchant average order value ({inr(merchant_aov)}). "
+                       "Amazon's FBA fees and storage costs are not included: compare them with this before deciding.")
     fig = px.bar(ful, x="fulfilment", y="cancel_rate", title="Cancellation rate by fulfilment method",
                  text=ful["cancel_rate"].map("{:.1%}".format), labels={"fulfilment": "", "cancel_rate": ""},
                  color_discrete_sequence=[ORANGE])
