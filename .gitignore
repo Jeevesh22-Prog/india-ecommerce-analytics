@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.DS_Store
+.env
+# Real Kaggle data: download it yourself (licence is not clear enough to re-publish it). See README.
+data/raw/*.parquet
+data/raw/*.csv
+reports/insights_sample.md
